@@ -5,16 +5,15 @@ services:
     image: postgres:16-alpine
     container_name: insureflow-db
     environment:
-      POSTGRES_DB: insureflow
-      POSTGRES_USER: insureflow_user
-      POSTGRES_PASSWORD: your_db_password
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME in the project-root .env file}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER in the project-root .env file}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in the project-root .env file}
     ports:
       - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U insureflow_user -d insureflow"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 5

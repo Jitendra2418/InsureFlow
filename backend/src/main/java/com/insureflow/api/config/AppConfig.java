@@ -37,19 +37,21 @@ import java.util.Map;
 @Configuration
 public class AppConfig {
 
-    public static final String DEFAULT_JWT_SECRET = "insureflow-super-secret-key-change-in-production-2026";
-
-    /** `process.env.JWT_SECRET || '...'` */
-    public static String jwtSecret() { return Env.get("JWT_SECRET", DEFAULT_JWT_SECRET); }
+    /** JWT signing material must be supplied outside the application package. */
+    public static String jwtSecret() { return Env.require("JWT_SECRET"); }
 
     /** Same pool settings as `new Pool({...})` in server.js, including the 5s connection timeout. */
     @Bean
     public DataSource dataSource() {
         HikariDataSource ds = new HikariDataSource();
-        ds.setJdbcUrl("jdbc:postgresql://" + Env.get("DB_HOST", "localhost") + ":" + Env.get("DB_PORT", "5433") + "/"
-                + Env.get("DB_NAME", "insureflow") + "?stringtype=unspecified");
-        ds.setUsername(Env.get("DB_USER", "insureflow_user"));
-        ds.setPassword(Env.get("DB_PASSWORD", "your_db_password"));
+        String jdbcUrl = Env.raw("DB_URL");
+        if (jdbcUrl == null || jdbcUrl.isBlank()) {
+            jdbcUrl = "jdbc:postgresql://" + Env.get("DB_HOST", "localhost") + ":" + Env.get("DB_PORT", "5433") + "/"
+                    + Env.get("DB_NAME", "insureflow") + "?stringtype=unspecified";
+        }
+        ds.setJdbcUrl(jdbcUrl);
+        ds.setUsername(Env.require("DB_USER"));
+        ds.setPassword(Env.require("DB_PASSWORD"));
         ds.setConnectionTimeout(5000);
         ds.setMaximumPoolSize(10);
         // node-pg leaves the session TimeZone at the server default; pgjdbc sends the JVM zone instead.

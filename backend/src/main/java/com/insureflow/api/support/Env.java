@@ -55,4 +55,13 @@ public final class Env {
         String v = System.getenv(key);
         return v != null ? v : DOTENV.get(key);
     }
+
+    /** A required configuration value, supplied by the process environment or local .env. */
+    public static String require(String key) {
+        String value = raw(key);
+        if (value == null || value.isBlank()) {
+            throw new IllegalStateException("Required environment variable " + key + " is not set");
+        }
+        return value;
+    }
 }

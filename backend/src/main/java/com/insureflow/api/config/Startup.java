@@ -46,7 +46,7 @@ public final class Startup {
             String port = Env.get("PORT", "8080");
             System.out.println("=======================================================");
             System.out.println("🚀 InsureFlow Backend API running on http://localhost:" + port);
-            System.out.println("📡 Connecting to PostgreSQL at " + Env.get("DB_HOST", "localhost") + ":" + Env.get("DB_PORT", "5432") + "/"
+            System.out.println("📡 Connecting to PostgreSQL at " + Env.get("DB_HOST", "localhost") + ":" + Env.get("DB_PORT", "5433") + "/"
                     + Env.get("DB_NAME", "insureflow"));
             System.out.println("=======================================================");
 

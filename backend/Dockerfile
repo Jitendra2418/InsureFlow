@@ -42,14 +42,9 @@ EXPOSE 8080
 # DB_HOST     — hostname of the Postgres container (default: insureflow-db)
 # DB_PORT     — Postgres port inside the Docker network (default: 5432)
 # DB_NAME     — database name (default: insureflow)
-# DB_USER     — database user (default: insureflow_user)
-# DB_PASSWORD — database password
-# JWT_SECRET  — secret key for JWT signing
+# DB_USER, DB_PASSWORD, JWT_SECRET — required runtime environment variables
 ENV DB_HOST=insureflow-db \
     DB_PORT=5432 \
-    DB_NAME=insureflow \
-    DB_USER=insureflow_user \
-    DB_PASSWORD=your_db_password \
-    JWT_SECRET=your_jwt_secret
+    DB_NAME=insureflow
 
 ENTRYPOINT ["java", "-jar", "app.jar"]
