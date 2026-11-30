@@ -121,41 +121,48 @@ Operations dashboard tracks campaign performance
 
 ## 🏗 Architecture Overview
 
-InsureFlow uses a **Modular Monolith** pattern — clean module boundaries within a single deployable Spring Boot application. This is intentional for a 2-person team: simple deployment, no inter-service networking, easy to split into microservices later.
+# InsureFlow Codebase Architecture
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│                    CloudFront + S3                          │
-│                   React SPA (3 portals)                     │
-│         /customer   /admin   /ops                           │
-└──────────────────────┬──────────────────────────────────────┘
-                       │ HTTPS
-┌──────────────────────▼──────────────────────────────────────┐
-│              AWS Application Load Balancer                  │
-└──────────────────────┬──────────────────────────────────────┘
-                       │
-┌──────────────────────▼──────────────────────────────────────┐
-│                 ECS Fargate (Spring Boot)                    │
-│  ┌──────────┐ ┌──────────┐ ┌──────────┐ ┌──────────────┐  │
-│  │   Auth   │ │Enrollment│ │ Campaign │ │   Billing    │  │
-│  │  Module  │ │& Policy  │ │ Module   │ │   Module     │  │
-│  │ (Shared) │ │(Jitendra)│ │  (Aman)  │ │   (Aman)     │  │
-│  └──────────┘ └──────────┘ └──────────┘ └──────────────┘  │
-│  ┌──────────┐ ┌──────────┐                                  │
-│  │  Claims  │ │Dashboard │                                  │
-│  │ (Aman)   │ │  (Aman)  │                                  │
-│  └──────────┘ └──────────┘                                  │
-└───────────────────────────────────────┬─────────────────────┘
-                                        │
-              ┌─────────────────────────┼──────────────────┐
-              ▼                         ▼                  ▼
-      ┌───────────────┐        ┌──────────────┐    ┌──────────┐
-      │ RDS PostgreSQL│        │  AWS S3      │    │  SES     │
-      │ Primary + Rep │        │  Docs + PDFs │    │  Email   │
-      └───────────────┘        └──────────────┘    └──────────┘
+This diagram was derived from the application source, runtime configuration, SQL schema, and frontend build configuration. Existing architecture documents were not used.
+
+```mermaid
+flowchart LR
+  person[Customer / Admin / Operations user] --> browser[Browser]
+  browser --> vite[React 18 + TypeScript SPA\nVite dev server :5173]
+  vite --> routes[React Router pages\nCustomer, Admin, Operations]
+  routes --> state[AuthContext\nrole guards, session and policy state]
+  routes --> local[Browser utilities\nactuarial quote calculation\ncertificate PDF generation]
+  state --> client[API client\nfetch /api + Bearer token]
+  client -->|dev proxy /api to :8080| api[Spring Boot API :8080\nSpring MVC / JSON]
+
+  api --> controllers[REST controllers\nAuth · Client · Policy · Claim\nCampaign · Segment · Operations · Billing]
+  controllers --> auth[Auth / JWT support\nrole checks · BCrypt]
+  controllers --> helpers[Shared support\nrequest/response · JS compatibility\nconfiguration · error handling]
+  controllers --> dbaccess[Db JDBC helper\nSQL execution and transactions]
+  controllers -->|billing routes| billing[BillingService]
+  billing --> mock[MockPaymentGateway\nsimulated charges]
+  dbaccess --> pool[Hikari connection pool]
+  pool --> pg[(PostgreSQL 16\nInsureFlow relational data)]
+
+  worker[Spring Boot worker profile\nNo HTTP server · scheduled jobs] --> billing
+  worker --> dbaccess
+  pg --- schemas[Users · clients · products · segments\ncampaigns / codes / events · policies\nbeneficiaries · audit logs · claims / documents\npremium records · retry queue]
+  init[SQL initialization / migration scripts] --> pg
+  compose[Docker Compose] -. manages local database container\nand persistent pgdata volume .-> pg
+
+  controllers -. no storage provider integration evidenced .- fileStore[Claim document records contain file metadata\nfile blobs / object-store calls absent]
+  worker -. no external payment API call .- mock
 ```
 
----
+## Runtime shape
+
+- The frontend is a browser SPA. In development, Vite proxies `/api` to the backend at `127.0.0.1:8080`; the API client sends an optional JWT from `localStorage`.
+- The Spring Boot API exposes REST endpoints for customer policy and claim flows, authentication, and staff operations for clients, campaigns, segments, claims, and billing. Most controllers call the shared JDBC helper directly; billing logic is factored into `BillingService`.
+- PostgreSQL is the only external runtime data service shown by the code and local Compose setup. Schema SQL is present in `database/` and backend migration resources.
+- The `worker` Spring profile disables the web server and enables scheduled monthly billing and daily retry jobs. It shares the billing service and PostgreSQL database with the API process.
+- Payment processing is simulated by `MockPaymentGateway`; retry state is stored in PostgreSQL. No real payment provider, email service, or object storage client is evidenced. The PDF utility runs in the browser and saves a local download.
+- `ratingEngine.ts` computes quotes in the frontend. The certificate PDF is generated by `pdfCertificate.ts`; references to cloud storage inside its printed text do not indicate an implemented storage integration.
+
 
 ## 📦 Module Breakdown
 
