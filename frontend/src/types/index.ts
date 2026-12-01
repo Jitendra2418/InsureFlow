@@ -150,6 +150,22 @@ export interface ClaimDocument {
   contentType?: string;
   fileSize?: number;
   uploadedAt: string;
+  analysis?: ClaimDocumentAnalysis;
+}
+
+export interface ClaimDocumentAnalysis {
+  id: string;
+  documentId: string;
+  summary: string;
+  benefitCode: string;
+  evidence?: string;
+  confidence: number;
+  confidencePercent: number;
+  benefitPercentage: number;
+  policyCoverAmount: number;
+  suggestedPayout: number;
+  needsManualReview: boolean;
+  analyzedAt?: string;
 }
 
 export type ClaimStatus = 'SUBMITTED' | 'UNDER_REVIEW' | 'APPROVED' | 'REJECTED';

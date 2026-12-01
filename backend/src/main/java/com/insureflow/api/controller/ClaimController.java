@@ -3,6 +3,10 @@ package com.insureflow.api.controller;
 import com.insureflow.api.support.Auth;
 import com.insureflow.api.support.Db;
 import com.insureflow.api.support.JsDate;
+import com.insureflow.api.support.Env;
+import com.insureflow.api.support.Js;
+import com.insureflow.api.service.ClaimDocumentStorage;
+import com.insureflow.api.service.GeminiDocumentAnalyzer;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -16,7 +20,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.UUID;
 
 import static com.insureflow.api.support.Http.*;
 import static com.insureflow.api.support.Js.*;
@@ -28,8 +34,124 @@ public class ClaimController {
     private static final List<String> VALID_STATUSES = List.of("SUBMITTED", "UNDER_REVIEW", "APPROVED", "REJECTED");
 
     private final Db db;
+    private final ClaimDocumentStorage storage;
+    private final GeminiDocumentAnalyzer analyzer;
 
-    public ClaimController(Db db) { this.db = db; }
+    public ClaimController(Db db, ClaimDocumentStorage storage, GeminiDocumentAnalyzer analyzer) {
+        this.db = db; this.storage = storage; this.analyzer = analyzer;
+    }
+
+    private static final long MAX_DOCUMENT_SIZE = 10 * 1024 * 1024;
+    private static final List<String> SUPPORTED_TYPES = List.of(
+            "application/pdf", "image/png", "image/jpeg", "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+
+    @PostMapping("/api/claims/documents/presign")
+    public ResponseEntity<Object> presignDocument(HttpServletRequest req, @RequestBody(required = false) String raw) {
+        Object user = Auth.user(req);
+        Object body = parseBody(raw);
+        String policyId = str(prop(body, "policyId"));
+        String fileName = str(prop(body, "fileName"));
+        String contentType = str(prop(body, "contentType"));
+        long fileSize;
+        try { fileSize = Long.parseLong(str(prop(body, "fileSize"))); }
+        catch (RuntimeException e) { return error(400, "A valid file size is required."); }
+        if (!truthy(policyId) || !truthy(fileName) || !SUPPORTED_TYPES.contains(contentType) || fileSize <= 0 || fileSize > MAX_DOCUMENT_SIZE) {
+            return error(400, "Supported files are PDF, PNG, JPG, DOC, or DOCX and must be 10 MB or smaller.");
+        }
+        try {
+            List<Map<String, Object>> policy = db.query(
+                    "SELECT id FROM policies WHERE (id::text = $1 OR policy_number = $1) AND user_id = $2",
+                    policyId, Auth.id(user));
+            if (policy.isEmpty()) return error(404, "Policy not found or unauthorized.");
+            String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+            String key = "claims/pending/" + Auth.id(user) + "/" + UUID.randomUUID() + "_" + safeName;
+            return ok(obj("uploadUrl", storage.presignedUploadUrl(key, contentType, fileSize), "s3Key", key));
+        } catch (RuntimeException e) {
+            return dbFail("Error preparing document upload:", e);
+        }
+    }
+
+    @GetMapping("/api/admin/claims/{claimId}/documents/{documentId}/download")
+    public ResponseEntity<Object> downloadDocument(HttpServletRequest req, @PathVariable String claimId, @PathVariable String documentId) {
+        Auth.staff(req);
+        try {
+            List<Map<String, Object>> docs = db.query("SELECT file_name, s3_key FROM claim_documents WHERE id = $1::uuid AND claim_id = $2::uuid", documentId, claimId);
+            if (docs.isEmpty()) return error(404, "Claim document not found.");
+            Map<String, Object> doc = docs.get(0);
+            return ok(obj("downloadUrl", storage.presignedDownloadUrl(str(doc.get("s3_key")), str(doc.get("file_name")))));
+        } catch (RuntimeException e) {
+            return dbFail("Error preparing document download:", e);
+        }
+    }
+
+    @PostMapping("/api/admin/claims/{claimId}/documents/{documentId}/analyze")
+    public ResponseEntity<Object> analyzeDocument(HttpServletRequest req, @PathVariable String claimId, @PathVariable String documentId) {
+        Object staff = Auth.staff(req);
+        try {
+            List<Map<String, Object>> rows = db.query("""
+                    SELECT cd.file_name, cd.s3_key, cd.content_type,
+                           c.claim_number, c.incident_type, c.description,
+                           p.policy_number, p.cover_amount
+                    FROM claim_documents cd
+                    JOIN claims c ON c.id = cd.claim_id
+                    JOIN policies p ON p.id = c.policy_id
+                    WHERE cd.id = $1::uuid AND cd.claim_id = $2::uuid
+                    """, documentId, claimId);
+            if (rows.isEmpty()) return error(404, "Claim document not found.");
+            Map<String, Object> row = rows.get(0);
+            String contentType = str(or(row.get("content_type"), "application/pdf"));
+            if (!(contentType.equals("application/pdf") || contentType.equals("image/png") || contentType.equals("image/jpeg"))) {
+                return error(400, "AI analysis currently supports PDF, PNG, and JPG claim documents.");
+            }
+
+            Map<String, Object> ai = analyzer.analyze(str(row.get("s3_key")), contentType,
+                    "Claim " + str(row.get("claim_number")) + "; policy " + str(row.get("policy_number"))
+                            + "; policy cover amount " + str(row.get("cover_amount"))
+                            + "; incident type " + str(row.get("incident_type"))
+                            + "; incident description " + str(or(row.get("description"), "Not provided")));
+            String benefitCode = str(or(ai.get("benefitCode"), "NO_MATCH")).toUpperCase(Locale.ROOT);
+            Map<String, Double> percentages = Map.of(
+                    "LOSS_OF_LIFE", 100.0, "BOTH_HANDS_FEET", 100.0, "BOTH_EYES", 100.0,
+                    "SPEECH_AND_HEARING", 100.0, "ONE_HAND_OR_FOOT", 50.0, "ONE_EYE", 50.0,
+                    "THUMB_AND_INDEX", 25.0, "NO_MATCH", 0.0);
+            double percentage = percentages.getOrDefault(benefitCode, 0.0);
+            double coverAmount = parseFloat(row.get("cover_amount"));
+            double suggestedPayout = coverAmount * percentage / 100.0;
+            double confidence = Math.max(0, Math.min(1, parseFloat(or(ai.get("confidence"), 0))));
+            // The admin-facing score is benefit-match confidence, not document-type confidence.
+            // A document with no supported benefit must never display a high match score.
+            if ("NO_MATCH".equals(benefitCode) || percentage == 0) confidence = 0.0;
+            String summary = str(or(ai.get("summary"), "No summary returned."));
+            String evidence = str(or(ai.get("evidence"), "No evidence returned."));
+            boolean needsManualReview = Boolean.TRUE.equals(ai.get("needsManualReview")) || confidence < 0.75 || percentage == 0;
+            String rawResponse = Js.stringify(ai);
+            Map<String, Object> saved = db.query("""
+                    INSERT INTO claim_document_analyses (
+                      claim_id, document_id, model, summary, benefit_code, evidence,
+                      confidence, benefit_percentage, policy_cover_amount, suggested_payout,
+                      needs_manual_review, raw_response, analyzed_by
+                    ) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb, $13::uuid)
+                    ON CONFLICT (document_id) DO UPDATE SET
+                      model = EXCLUDED.model, summary = EXCLUDED.summary, benefit_code = EXCLUDED.benefit_code,
+                      evidence = EXCLUDED.evidence, confidence = EXCLUDED.confidence,
+                      benefit_percentage = EXCLUDED.benefit_percentage, policy_cover_amount = EXCLUDED.policy_cover_amount,
+                      suggested_payout = EXCLUDED.suggested_payout, needs_manual_review = EXCLUDED.needs_manual_review,
+                      raw_response = EXCLUDED.raw_response, analyzed_by = EXCLUDED.analyzed_by, analyzed_at = CURRENT_TIMESTAMP
+                    RETURNING id, analyzed_at
+                    """, claimId, documentId, Env.get("GEMINI_MODEL", "gemini-3.8-flash"), summary, benefitCode, evidence,
+                    confidence, percentage, coverAmount, suggestedPayout, needsManualReview, rawResponse, Auth.id(staff)).get(0);
+
+            return ok(obj("analysis", obj(
+                    "id", saved.get("id"), "documentId", documentId, "summary", summary,
+                    "benefitCode", benefitCode, "evidence", evidence, "confidence", confidence,
+                    "confidencePercent", confidence * 100, "benefitPercentage", percentage,
+                    "policyCoverAmount", coverAmount, "suggestedPayout", suggestedPayout,
+                    "needsManualReview", needsManualReview, "analyzedAt", saved.get("analyzed_at"))));
+        } catch (RuntimeException e) {
+            return dbFail("Error analyzing claim document:", e);
+        }
+    }
 
     @GetMapping("/api/admin/claims")
     public ResponseEntity<Object> list(HttpServletRequest req) {
@@ -69,7 +191,21 @@ public class ClaimController {
                               's3Key', cd.s3_key,
                               'contentType', cd.content_type,
                               'fileSize', cd.file_size,
-                              'uploadedAt', cd.uploaded_at
+                              'uploadedAt', cd.uploaded_at,
+                              'analysis', (SELECT json_build_object(
+                                  'id', a.id,
+                                  'documentId', a.document_id,
+                                  'summary', a.summary,
+                                  'benefitCode', a.benefit_code,
+                                  'evidence', a.evidence,
+                                  'confidence', a.confidence,
+                                  'confidencePercent', a.confidence * 100,
+                                  'benefitPercentage', a.benefit_percentage,
+                                  'policyCoverAmount', a.policy_cover_amount,
+                                  'suggestedPayout', a.suggested_payout,
+                                  'needsManualReview', a.needs_manual_review,
+                                  'analyzedAt', a.analyzed_at
+                                ) FROM claim_document_analyses a WHERE a.document_id = cd.id)
                             )
                           ) FILTER (WHERE cd.id IS NOT NULL),
                           '[]'::json
@@ -219,7 +355,7 @@ public class ClaimController {
             } else {
                 policyRes = db.query("SELECT * FROM policies WHERE (id::text = $1 OR policy_number = $1) AND user_id = $2", policyId, Auth.id(user));
                 if (policyRes.isEmpty()) {
-                    policyRes = db.query("SELECT * FROM policies WHERE (id::text = $1 OR policy_number = $1)", policyId);
+                    return error(404, "Policy not found or unauthorized.");
                 }
             }
             if (policyRes.isEmpty()) return error(404, "Policy not found or unauthorized.");
@@ -240,6 +376,16 @@ public class ClaimController {
                 numClaimedAmount = parseFloat(policy.get("cover_amount"));
             }
 
+            if (!(documents instanceof List<?>) || ((List<?>) documents).isEmpty()) {
+                return error(400, "At least one supporting document must be uploaded before submitting the claim.");
+            }
+            for (Object doc : (List<?>) documents) {
+                Object s3Key = prop(doc, "s3Key");
+                if (!truthy(s3Key) || !str(s3Key).startsWith("claims/pending/" + Auth.id(user) + "/")) {
+                    return error(400, "Every supporting document must be uploaded through the secure upload flow.");
+                }
+            }
+
             Map<String, Object> createdClaim = db.query("""
                       INSERT INTO claims (
                         policy_id, user_id, claim_number, incident_type, incident_date,
@@ -255,10 +401,6 @@ public class ClaimController {
             if (documents instanceof List<?> docs && !docs.isEmpty()) {
                 for (Object doc : docs) {
                     Object s3Key = prop(doc, "s3Key");
-                    if (!truthy(s3Key)) {
-                        s3Key = "claims/" + str(createdClaim.get("id")) + "/" + System.currentTimeMillis() + "_"
-                                + str(or(prop(doc, "fileName"), "document.pdf")).replaceAll("(?U)\\s+", "_");
-                    }
                     insertedDocs.add(db.query("""
                               INSERT INTO claim_documents (
                                 claim_id, file_name, s3_key, content_type, file_size

@@ -19,7 +19,6 @@ import {
   Copy,
   Check,
   Loader2,
-  Plus
 } from 'lucide-react';
 
 interface ClaimInsuranceModalProps {
@@ -76,6 +75,7 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
 
   // UI state
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [isUploading, setIsUploading] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [submittedClaim, setSubmittedClaim] = useState<Claim | null>(null);
 
@@ -107,30 +107,35 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
     setTimeout(() => setCopiedClaimNo(false), 2000);
   };
 
-  // Handle local file uploads
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Upload files directly to S3 using short-lived URLs from the API.
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
-    const newFiles: Array<{ fileName: string; fileSize: number; contentType: string }> = [];
-
-    Array.from(e.target.files).forEach((file) => {
-      newFiles.push({
-        fileName: `[${docCategory}] ${file.name}`,
-        fileSize: file.size,
-        contentType: file.type || 'application/pdf'
-      });
-    });
-
-    setDocuments((prev) => [...prev, ...newFiles]);
-    e.target.value = ''; // reset input
-  };
-
-  const handleAddTemplateDoc = (title: string) => {
-    const defaultDoc = {
-      fileName: `${title}_${policy.policyNumber}.pdf`,
-      fileSize: 245760, // 240 KB
-      contentType: 'application/pdf'
-    };
-    setDocuments((prev) => [...prev, defaultDoc]);
+    setIsUploading(true);
+    setErrorMessage('');
+    try {
+      const uploaded: Array<{ fileName: string; fileSize: number; contentType: string; s3Key: string }> = [];
+      const allowedTypes = ['application/pdf', 'image/png', 'image/jpeg', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'];
+      for (const file of Array.from(e.target.files)) {
+        const contentType = file.type || 'application/octet-stream';
+        if (!allowedTypes.includes(contentType) || file.size === 0 || file.size > 10 * 1024 * 1024) {
+          throw new Error(`${file.name} is not supported or is larger than 10 MB.`);
+        }
+        const fileName = `[${docCategory}] ${file.name}`;
+        const presigned = await apiRequest<{ uploadUrl: string; s3Key: string }>('/claims/documents/presign', {
+          method: 'POST',
+          body: JSON.stringify({ policyId: policy.id, fileName, contentType, fileSize: file.size })
+        });
+        const uploadResponse = await fetch(presigned.uploadUrl, { method: 'PUT', headers: { 'Content-Type': contentType }, body: file });
+        if (!uploadResponse.ok) throw new Error(`S3 upload failed for ${file.name}.`);
+        uploaded.push({ fileName, fileSize: file.size, contentType, s3Key: presigned.s3Key });
+      }
+      setDocuments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Document upload failed.');
+    } finally {
+      setIsUploading(false);
+      e.target.value = '';
+    }
   };
 
   const handleRemoveDoc = (index: number) => {
@@ -142,6 +147,10 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
     e.preventDefault();
     if (!description.trim()) {
       setErrorMessage('Please describe the incident details before submitting.');
+      return;
+    }
+    if (documents.length === 0) {
+      setErrorMessage('Please upload at least one supporting document before submitting your claim.');
       return;
     }
 
@@ -157,13 +166,7 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
         description: description.trim(),
         // 6. Amount claimed: decided by operations team, pass coverAmount as reference baseline
         claimedAmount: policy.coverAmount,
-        documents: documents.length > 0 ? documents : [
-          {
-            fileName: `Initial_Notice_Medical_Report_${claimNumber}.pdf`,
-            fileSize: 153600,
-            contentType: 'application/pdf'
-          }
-        ]
+        documents
       };
 
       const res = await apiRequest<{ message: string; claim: Claim }>('/claims', {
@@ -643,7 +646,7 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="inline-flex items-center space-x-1.5 px-3 py-2 bg-[#5A6644] hover:bg-[#475235] text-white rounded-xl text-xs font-bold cursor-pointer transition shadow-xs">
                     <UploadCloud className="w-4 h-4" />
-                    <span>Upload Certificate File</span>
+                    <span>{isUploading ? 'Uploading to S3...' : 'Upload Certificate File'}</span>
                     <input
                       type="file"
                       multiple
@@ -665,23 +668,6 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
                     <option value="Medical Bills & Rx">Medical Bills & Rx</option>
                   </select>
 
-                  <button
-                    type="button"
-                    onClick={() => handleAddTemplateDoc('Doctor_Medical_Certificate')}
-                    className="inline-flex items-center space-x-1 px-2.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl text-xs font-semibold transition border border-stone-200"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-[#8B9A6E]" />
-                    <span>+ Add Medical Cert</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleAddTemplateDoc('Hospital_Discharge_Summary')}
-                    className="inline-flex items-center space-x-1 px-2.5 py-2 bg-stone-100 hover:bg-stone-200 text-stone-700 rounded-xl text-xs font-semibold transition border border-stone-200"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-[#8B9A6E]" />
-                    <span>+ Add Discharge Summary</span>
-                  </button>
                 </div>
 
                 {/* Document List */}
@@ -739,14 +725,14 @@ export const ClaimInsuranceModal: React.FC<ClaimInsuranceModalProps> = ({
                 <button
                   type="button"
                   onClick={onClose}
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isUploading}
                   className="px-4 py-2.5 bg-white hover:bg-stone-100 text-stone-700 rounded-xl text-xs font-bold transition border border-stone-200"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmitting}
+                  disabled={isSubmitting || isUploading}
                   className="inline-flex items-center space-x-2 px-6 py-2.5 bg-[#5A6644] hover:bg-[#475235] text-white rounded-xl text-xs font-extrabold transition shadow-md disabled:opacity-50"
                 >
                   {isSubmitting ? (

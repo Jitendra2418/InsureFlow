@@ -434,6 +434,7 @@ export const AdminDashboard: React.FC = () => {
   const [claimActionSuccess, setClaimActionSuccess] = useState<string>('');
   const [claimActionError, setClaimActionError] = useState<string>('');
   const [viewingDocumentsClaim, setViewingDocumentsClaim] = useState<Claim | null>(null);
+  const [analyzingDocumentId, setAnalyzingDocumentId] = useState<string | null>(null);
   const [selectedClaimInvoice, setSelectedClaimInvoice] = useState<Claim | null>(null);
   const [isSendingClaimInvoice, setIsSendingClaimInvoice] = useState<string | null>(null);
 
@@ -618,6 +619,35 @@ export const AdminDashboard: React.FC = () => {
       setClaimActionError(msg);
     } finally {
       setIsSendingClaimInvoice(null);
+    }
+  };
+
+  const handleDownloadClaimDocument = async (claimId: string, documentId: string) => {
+    try {
+      const result = await apiRequest<{ downloadUrl: string }>(
+        `/admin/claims/${claimId}/documents/${documentId}/download`
+      );
+      window.open(result.downloadUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: unknown) {
+      setClaimActionError(err instanceof Error ? err.message : 'Failed to download document.');
+    }
+  };
+
+  const handleAnalyzeClaimDocument = async (claimId: string, documentId: string) => {
+    setAnalyzingDocumentId(documentId);
+    setClaimActionError('');
+    try {
+      const result = await apiRequest<{ analysis: NonNullable<Claim['documents']>[number]['analysis'] }>(
+        `/admin/claims/${claimId}/documents/${documentId}/analyze`, { method: 'POST' }
+      );
+      setViewingDocumentsClaim((current) => current ? {
+        ...current,
+        documents: current.documents.map((doc) => doc.id === documentId ? { ...doc, analysis: result.analysis } : doc)
+      } : current);
+    } catch (err: unknown) {
+      setClaimActionError(err instanceof Error ? err.message : 'Failed to analyze document.');
+    } finally {
+      setAnalyzingDocumentId(null);
     }
   };
 
@@ -3108,7 +3138,7 @@ export const AdminDashboard: React.FC = () => {
             {/* Document Viewer Modal */}
             {viewingDocumentsClaim && (
               <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-in fade-in duration-200">
-                <div className="bg-[#EAE2D6] border border-[#D8CBB9] rounded-3xl p-6 sm:p-7 max-w-xl w-full shadow-2xl relative">
+                <div className="bg-[#EAE2D6] border border-[#D8CBB9] rounded-3xl p-5 sm:p-7 max-w-2xl w-full max-h-[90vh] shadow-2xl relative flex flex-col">
                   <div className="flex items-center justify-between pb-4 border-b border-[#D8CBB9]/80">
                     <div className="flex items-center space-x-2 text-[#5A6644]">
                       <FileText className="w-5 h-5" />
@@ -3135,36 +3165,59 @@ export const AdminDashboard: React.FC = () => {
                     </span>
                   </div>
 
-                  <div className="mt-4 space-y-2 max-h-80 overflow-y-auto">
+                  <div className="mt-4 space-y-3 overflow-y-auto pr-1">
                     {viewingDocumentsClaim.documents.map((doc, idx) => (
-                      <div key={doc.id || idx} className="p-3 bg-white border border-[#D8CBB9] rounded-xl flex items-center justify-between hover:border-[#8B9A6E] transition">
-                        <div className="flex items-center space-x-3 overflow-hidden">
-                          <div className="w-8 h-8 rounded-lg bg-red-100 flex items-center justify-center text-red-600 flex-shrink-0">
-                            <FileText className="w-4 h-4" />
+                      <div key={doc.id || idx} className="p-4 bg-white border border-[#D8CBB9] rounded-2xl hover:border-[#8B9A6E] transition space-y-3">
+                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-10 h-10 rounded-xl bg-red-100 flex items-center justify-center text-red-600 flex-shrink-0">
+                              <FileText className="w-5 h-5" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-sm font-bold text-stone-800 break-words" title={doc.fileName}>{doc.fileName}</p>
+                              <p className="text-[10px] text-stone-400 font-mono truncate max-w-[34rem]" title={doc.s3Key}>
+                                {doc.contentType || 'Supporting document'} {doc.fileSize ? `• ${(doc.fileSize / 1024).toFixed(1)} KB` : ''}
+                              </p>
+                            </div>
                           </div>
-                          <div className="overflow-hidden">
-                            <p className="text-xs font-bold text-stone-800 truncate" title={doc.fileName}>{doc.fileName}</p>
-                            <p className="text-[10px] text-stone-400 font-mono truncate" title={doc.s3Key}>
-                              s3://insureflow-claim-documents/{doc.s3Key}
-                            </p>
-                          </div>
-                        </div>
 
-                        <div className="flex items-center space-x-2 flex-shrink-0">
-                          {doc.fileSize && (
-                            <span className="text-[10px] text-stone-400 font-mono">
-                              {(doc.fileSize / 1024).toFixed(1)} KB
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => alert(`Simulated S3 secure download for key:\n${doc.s3Key}\n\nIn production, this initiates a signed presigned AWS S3 GET URL.`)}
-                            className="p-1.5 bg-stone-100 hover:bg-[#5A6644] hover:text-white rounded-lg text-stone-600 transition"
-                            title="Download document from AWS S3"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
+                          <div className="flex items-center gap-2 flex-shrink-0 sm:self-center">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadClaimDocument(viewingDocumentsClaim.id, doc.id)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-stone-100 hover:bg-[#5A6644] hover:text-white rounded-lg text-stone-600 transition text-xs font-bold"
+                              title="Download document from AWS S3"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              Download
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleAnalyzeClaimDocument(viewingDocumentsClaim.id, doc.id)}
+                              disabled={analyzingDocumentId === doc.id}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 bg-purple-100 hover:bg-purple-600 hover:text-white rounded-lg text-purple-700 transition disabled:opacity-50 text-xs font-bold"
+                              title="Analyze document with Gemini AI"
+                            >
+                              <Sparkles className={`w-3.5 h-3.5 ${analyzingDocumentId === doc.id ? 'animate-pulse' : ''}`} />
+                              {analyzingDocumentId === doc.id ? 'Analyzing...' : 'Analyze'}
+                            </button>
+                          </div>
                         </div>
+                        {doc.analysis && (
+                          <div className="p-4 bg-purple-50 border border-purple-200 rounded-xl text-xs text-purple-950 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-bold text-sm">AI Analysis</span>
+                              <span className="px-2 py-1 bg-white/70 rounded-lg font-bold">Benefit match confidence: {Number(doc.analysis.confidencePercent).toFixed(0)}%</span>
+                            </div>
+                            <p className="leading-relaxed"><strong>Summary:</strong> {doc.analysis.summary}</p>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              <p><strong>Matched benefit:</strong><br />{doc.analysis.benefitCode.replace(/_/g, ' ')} ({doc.analysis.benefitPercentage}%)</p>
+                              <p><strong>Suggested amount:</strong><br />${Number(doc.analysis.suggestedPayout).toLocaleString()} of ${Number(doc.analysis.policyCoverAmount).toLocaleString()}</p>
+                            </div>
+                            {doc.analysis.evidence && <p className="leading-relaxed"><strong>Evidence:</strong> {doc.analysis.evidence}</p>}
+                            <p className="pt-2 border-t border-purple-200 font-bold text-amber-700">{doc.analysis.needsManualReview ? 'Manual review required before adjudication.' : 'Preliminary analysis only; administrator remains the final decision-maker.'}</p>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>

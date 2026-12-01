@@ -10,7 +10,7 @@ COPY mvnw pom.xml ./
 COPY .mvn .mvn
 
 # Download dependencies (cached layer)
-RUN chmod +x mvnw && ./mvnw dependency:go-offline -q
+RUN sed -i 's/\r$//' mvnw && chmod +x mvnw && ./mvnw dependency:go-offline -q
 
 # Copy source and build the fat JAR, skipping tests
 COPY src ./src

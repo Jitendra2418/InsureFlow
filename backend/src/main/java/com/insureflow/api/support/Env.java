@@ -22,7 +22,14 @@ public final class Env {
             "(?:^|^)\\s*(?:export\\s+)?([\\w.-]+)(?:\\s*=\\s*?|:\\s+?)(\\s*'(?:\\\\'|[^'])*'|\\s*\"(?:\\\\\"|[^\"])*\"|\\s*`(?:\\\\`|[^`])*`|[^#\\r\\n]+)?\\s*(?:#.*)?(?:$|$)",
             Pattern.MULTILINE);
 
-    private static final Map<String, String> DOTENV = load(Path.of(".env"));
+    /** Load the backend-local file first, then use the project-root file for values not present there. */
+    private static final Map<String, String> DOTENV = loadConfiguredEnv();
+
+    private static Map<String, String> loadConfiguredEnv() {
+        Map<String, String> values = load(Path.of(".env"));
+        load(Path.of("..", ".env")).forEach(values::putIfAbsent);
+        return values;
+    }
 
     static Map<String, String> load(Path file) {
         Map<String, String> out = new HashMap<>();
