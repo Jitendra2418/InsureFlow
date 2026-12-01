@@ -1,6 +1,7 @@
 package com.insureflow.api.controller;
 
 import com.insureflow.api.service.BillingService;
+import com.insureflow.api.service.SendGridEmailService;
 import com.insureflow.api.support.Auth;
 import com.insureflow.api.support.Db;
 import com.insureflow.api.support.JsDate;
@@ -26,10 +27,12 @@ public class BillingController {
 
     private final Db db;
     private final BillingService billing;
+    private final SendGridEmailService emailService;
 
-    public BillingController(Db db, BillingService billing) {
+    public BillingController(Db db, BillingService billing, SendGridEmailService emailService) {
         this.db = db;
         this.billing = billing;
+        this.emailService = emailService;
     }
 
     @GetMapping("/api/admin/billing")
@@ -168,8 +171,13 @@ public class BillingController {
             if (result.isEmpty()) return error(404, "Billing record not found.");
 
             Map<String, Object> record = result.get(0);
+            String status = str(record.get("status"));
+            if ("PAID".equalsIgnoreCase(status)) {
+                return error(400, "Payment reminders cannot be sent for a PAID premium record.");
+            }
             String billingMonth = JsDate.parse(record.get("billing_month")).toMonthYear();
             String email = str(record.get("email"));
+            emailService.sendPremiumReminder(record, billingMonth);
 
             // Mock email (in production: integrate Nodemailer / SendGrid / SES)
             System.out.println("\n📧 [Mock Email] Payment reminder sent to " + email);
@@ -220,6 +228,7 @@ public class BillingController {
             String shortId = id.length() >= 8 ? id.substring(0, 8).toUpperCase() : id.toUpperCase();
             String invoiceNumber = "INV-" + policyNumber.replace("POL-", "") + "-" + shortId;
             String paidAtStr = record.get("paid_at") != null ? record.get("paid_at").toString() : JsDate.now().toISOString();
+            emailService.sendPaidPremiumInvoice(record, invoiceNumber, billingMonth, paidAtStr);
 
             // Mock email dispatch log (in production: integrate SendGrid / SES / SMTP mailer)
             System.out.println("\n🧾 [Mock Email] Official Paid Invoice #" + invoiceNumber + " dispatched to " + email);

@@ -247,7 +247,7 @@ public class PolicyController {
     public ResponseEntity<Object> enroll(HttpServletRequest req, @RequestBody(required = false) String raw) {
         Object b = parseBody(raw);
         Object user = Auth.user(req);
-        Object campaignCode = prop(b, "campaignCode"), coverAmount = prop(b, "coverAmount"),
+        Object campaignCode = prop(b, "campaignCode"), spokenKey = prop(b, "spokenKey"), coverAmount = prop(b, "coverAmount"),
                 addressLine1 = prop(b, "addressLine1"), addressLine2 = prop(b, "addressLine2"), city = prop(b, "city"),
                 state = prop(b, "state"), zipCode = prop(b, "zipCode"), beneficiaries = prop(b, "beneficiaries");
 
@@ -289,8 +289,15 @@ public class PolicyController {
             }
 
             Object campaignCodeId = null;
-            if (truthy(campaignCode)) {
-                List<Map<String, Object>> codeCheck = tx.query("SELECT id, campaign_id FROM campaign_codes WHERE code = $1",
+            // Attribute the policy to the spoken-key segment when available.
+            // The campaign code remains the fallback for older/legacy enrollments.
+            if (truthy(spokenKey)) {
+                List<Map<String, Object>> spokenKeyCheck = tx.query("SELECT id FROM campaign_codes WHERE code = $1",
+                        trim(spokenKey, "spokenKey").toUpperCase(Locale.ROOT));
+                if (!spokenKeyCheck.isEmpty()) campaignCodeId = spokenKeyCheck.get(0).get("id");
+            }
+            if (campaignCodeId == null && truthy(campaignCode)) {
+                List<Map<String, Object>> codeCheck = tx.query("SELECT id FROM campaign_codes WHERE code = $1",
                         trim(campaignCode, "campaignCode").toUpperCase(Locale.ROOT));
                 if (!codeCheck.isEmpty()) campaignCodeId = codeCheck.get(0).get("id");
             }

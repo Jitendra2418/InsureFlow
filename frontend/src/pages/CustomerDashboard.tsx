@@ -7,7 +7,7 @@ import { PolicyDetailsModal } from '../components/PolicyDetailsModal';
 import { CancellationModal } from '../components/CancellationModal';
 import { ClaimInsuranceModal } from '../components/ClaimInsuranceModal';
 import { Policy, Claim } from '../types';
-import { apiRequest } from '../api';
+import { apiRequest, DATA_UPDATED_EVENT, DATA_UPDATED_STORAGE_KEY } from '../api';
 import { generateInsuranceCertificate } from '../utils/pdfCertificate';
 import { 
   ShieldCheck, FileText, Download, CheckCircle, 
@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 
 export const CustomerDashboard: React.FC = () => {
-  const { user, policies, cancelPolicy } = useAuth();
+  const { user, policies, cancelPolicy, refreshPolicies } = useAuth();
   const [isEnrollModalOpen, setIsEnrollModalOpen] = useState<boolean>(false);
   const [editingPolicy, setEditingPolicy] = useState<Policy | null>(null);
   const [viewingPolicy, setViewingPolicy] = useState<Policy | null>(null);
@@ -29,23 +29,45 @@ export const CustomerDashboard: React.FC = () => {
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [cancelNotice, setCancelNotice] = useState<string | null>(null);
   const [claimNotice, setClaimNotice] = useState<string | null>(null);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+
+  const handleRefreshPage = async () => {
+    setIsRefreshing(true);
+    try {
+      await refreshPolicies();
+      window.dispatchEvent(new Event(DATA_UPDATED_EVENT));
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   // Fetch customer claims from backend
   useEffect(() => {
     let isMounted = true;
+    setClaims([]);
     const fetchClaims = async () => {
       try {
         const data = await apiRequest<Claim[]>('/claims');
-        if (isMounted) setClaims(data);
+        if (isMounted) setClaims(Array.isArray(data) ? data : []);
       } catch (err) {
         console.error('Failed to load customer claims:', err);
+        if (isMounted) setClaims([]);
       }
     };
     fetchClaims();
+    window.addEventListener('focus', fetchClaims);
+    window.addEventListener(DATA_UPDATED_EVENT, fetchClaims);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === DATA_UPDATED_STORAGE_KEY) fetchClaims();
+    };
+    window.addEventListener('storage', handleStorage);
     return () => {
       isMounted = false;
+      window.removeEventListener('focus', fetchClaims);
+      window.removeEventListener(DATA_UPDATED_EVENT, fetchClaims);
+      window.removeEventListener('storage', handleStorage);
     };
-  }, [policies]);
+  }, [policies, user?.id]);
 
   // Quick Stats
   const activePolicies = policies.filter(p => p.status === 'ACTIVE');
@@ -93,7 +115,12 @@ export const CustomerDashboard: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F7F2EB] flex flex-col">
-      <Navbar onOpenEnroll={() => setIsEnrollModalOpen(true)} onMyPoliciesClick={scrollToPolicies} />
+      <Navbar
+        onOpenEnroll={() => setIsEnrollModalOpen(true)}
+        onMyPoliciesClick={scrollToPolicies}
+        onRefresh={handleRefreshPage}
+        isRefreshing={isRefreshing}
+      />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
         

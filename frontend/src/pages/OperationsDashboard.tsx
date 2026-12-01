@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { apiRequest } from '../api';
+import { apiRequest, DATA_UPDATED_EVENT, DATA_UPDATED_STORAGE_KEY } from '../api';
 import {
   OperationsMetricsResponse
 } from '../types';
@@ -52,6 +52,21 @@ export const OperationsDashboard: React.FC = () => {
     loadOperationsMetrics();
   }, [activeTab]);
 
+  useEffect(() => {
+    window.addEventListener('focus', loadOperationsMetrics);
+    window.addEventListener(DATA_UPDATED_EVENT, loadOperationsMetrics);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === DATA_UPDATED_STORAGE_KEY) loadOperationsMetrics();
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('focus', loadOperationsMetrics);
+      window.removeEventListener(DATA_UPDATED_EVENT, loadOperationsMetrics);
+      window.removeEventListener('storage', handleStorage);
+    };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
   const handleLogout = () => {
     logout();
     navigate('/admin/login');
@@ -59,30 +74,30 @@ export const OperationsDashboard: React.FC = () => {
 
   // Filtered dataset helpers
   const filteredCampaigns = (metrics?.campaignEnrollments || []).filter(c =>
-    c.campaignName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.campaignCode.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.clientName.toLowerCase().includes(searchTerm.toLowerCase())
+    String(c.campaignName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(c.campaignCode || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(c.clientName || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const filteredSegments = (metrics?.segmentResponseRates || []).filter(s =>
-    s.spokenKey.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.segmentName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.clientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    s.state.toLowerCase().includes(searchTerm.toLowerCase())
+    String(s.spokenKey || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(s.segmentName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(s.clientName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(s.state || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const filteredPolicies = (metrics?.activePolicies || []).filter(p =>
-    p.policyNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.customerEmail.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    p.productName.toLowerCase().includes(searchTerm.toLowerCase())
+    String(p.policyNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(p.customerName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(p.customerEmail || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(p.productName || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   const filteredClaims = (metrics?.openClaims || []).filter(c =>
-    c.claimNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.insuredName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.policyNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    c.incidentType.toLowerCase().includes(searchTerm.toLowerCase())
+    String(c.claimNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(c.insuredName || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(c.policyNumber || '').toLowerCase().includes(searchTerm.toLowerCase()) ||
+    String(c.incidentType || '').toLowerCase().includes(searchTerm.toLowerCase())
   );
 
   return (
@@ -177,7 +192,7 @@ export const OperationsDashboard: React.FC = () => {
                 className="inline-flex items-center space-x-2 px-4 py-2.5 bg-white/15 hover:bg-white/25 border border-white/30 text-white rounded-2xl text-xs font-bold transition shadow-sm backdrop-blur-sm disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
-                <span>{isLoading ? 'Syncing...' : 'Refresh KPIs'}</span>
+                <span>{isLoading ? 'Refreshing...' : 'Refresh Dashboard'}</span>
               </button>
             </div>
           </div>
@@ -679,8 +694,12 @@ export const OperationsDashboard: React.FC = () => {
 
                         {/* Status */}
                         <td className="py-3.5 px-4 text-center">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            {pol.status}
+                          <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                            pol.coverageApproved
+                              ? 'bg-blue-100 text-blue-800 border-blue-300'
+                              : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                          }`}>
+                            {pol.coverageApproved ? 'Coverage approved' : pol.status}
                           </span>
                         </td>
                       </tr>

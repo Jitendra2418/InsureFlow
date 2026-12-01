@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { Client, Product, Campaign, CampaignEvent, Segment, CustomerStats, Claim, ClaimStatus, PremiumRecord, BillingStats } from '../types';
-import { apiRequest } from '../api';
+import { apiRequest, DATA_UPDATED_EVENT, DATA_UPDATED_STORAGE_KEY } from '../api';
 import { 
   Building2, Megaphone, ShieldCheck, PlusCircle, Search, RefreshCw, 
   LogOut, CheckCircle2, AlertCircle, MapPin, 
@@ -23,12 +23,22 @@ const US_STATES = [
   'Wisconsin', 'Wyoming'
 ];
 
+const getTomorrowAsDateInput = () => {
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  const year = tomorrow.getFullYear();
+  const month = String(tomorrow.getMonth() + 1).padStart(2, '0');
+  const day = String(tomorrow.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
 export const AdminDashboard: React.FC = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
   // Active top-level tab: 'clients' | 'campaigns' | 'events' | 'segments' | 'claims' | 'billing'
   const [activeTab, setActiveTab] = useState<'clients' | 'campaigns' | 'events' | 'segments' | 'claims' | 'billing'>('clients');
+  const [isRefreshingPage, setIsRefreshingPage] = useState<boolean>(false);
 
   // Helper to generate a random client ID
   const generateNewClientId = () => {
@@ -38,6 +48,22 @@ export const AdminDashboard: React.FC = () => {
 
   // Clients state
   const [clients, setClients] = useState<Client[]>([]);
+  const [badgeCounts, setBadgeCounts] = useState({
+    clients: 0,
+    campaigns: 0,
+    events: 0,
+    segments: 0,
+    claims: 0,
+    billing: 0
+  });
+  // Keep KPI counts independent from the currently filtered claims list.
+  const [claimCounts, setClaimCounts] = useState({
+    total: 0,
+    submitted: 0,
+    underReview: 0,
+    approved: 0,
+    rejected: 0
+  });
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
@@ -261,6 +287,10 @@ export const AdminDashboard: React.FC = () => {
     }
     if (!eventScheduledDrop) {
       setEventFormError('Please select a scheduled drop date.');
+      return;
+    }
+    if (eventScheduledDrop < getTomorrowAsDateInput()) {
+      setEventFormError('Scheduled drop must be a future date.');
       return;
     }
     if (!eventQuantity || parseInt(eventQuantity, 10) < 0) {
@@ -542,8 +572,10 @@ export const AdminDashboard: React.FC = () => {
         : '/admin/claims';
       const data = await apiRequest<Claim[]>(url);
       setClaims(data);
+      setClaimActionError('');
     } catch (err) {
       console.error('Failed to load claims:', err);
+      setClaimActionError(err instanceof Error ? err.message : 'Failed to load claims from the database.');
     } finally {
       setIsClaimsLoading(false);
     }
@@ -664,6 +696,36 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
+  // Keep navigation badges independent from whether a tab has been opened.
+  const refreshBadgeCounts = async () => {
+    const results = await Promise.allSettled([
+      apiRequest<Client[]>('/admin/clients'),
+      apiRequest<Campaign[]>('/admin/campaigns'),
+      apiRequest<CampaignEvent[]>('/admin/events'),
+      apiRequest<Segment[]>('/admin/segments'),
+      apiRequest<Claim[]>('/admin/claims'),
+      apiRequest<PremiumRecord[]>('/admin/billing')
+    ]);
+    setBadgeCounts((current) => ({
+      clients: results[0].status === 'fulfilled' ? results[0].value.length : current.clients,
+      campaigns: results[1].status === 'fulfilled' ? results[1].value.length : current.campaigns,
+      events: results[2].status === 'fulfilled' ? results[2].value.length : current.events,
+      segments: results[3].status === 'fulfilled' ? results[3].value.length : current.segments,
+      claims: results[4].status === 'fulfilled' ? results[4].value.length : current.claims,
+      billing: results[5].status === 'fulfilled' ? results[5].value.length : current.billing
+    }));
+    if (results[4].status === 'fulfilled') {
+      const claimRows = results[4].value;
+      setClaimCounts({
+        total: claimRows.length,
+        submitted: claimRows.filter((claim) => claim.status === 'SUBMITTED').length,
+        underReview: claimRows.filter((claim) => claim.status === 'UNDER_REVIEW').length,
+        approved: claimRows.filter((claim) => claim.status === 'APPROVED').length,
+        rejected: claimRows.filter((claim) => claim.status === 'REJECTED').length
+      });
+    }
+  };
+
   useEffect(() => {
     loadClients();
     loadProducts();
@@ -691,6 +753,47 @@ export const AdminDashboard: React.FC = () => {
     } else if (activeTab === 'billing') {
       loadBilling();
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  // Refresh all badge counts periodically and whenever another portal changes data.
+  useEffect(() => {
+    refreshBadgeCounts();
+    const interval = window.setInterval(refreshBadgeCounts, 15000);
+    window.addEventListener('focus', refreshBadgeCounts);
+    window.addEventListener(DATA_UPDATED_EVENT, refreshBadgeCounts);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshBadgeCounts);
+      window.removeEventListener(DATA_UPDATED_EVENT, refreshBadgeCounts);
+    };
+  // The refresh function only reads the current API state; this effect should remain mounted.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Refresh the visible admin dataset when another portal/tab writes to the database.
+  useEffect(() => {
+    const refreshVisibleData = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (activeTab === 'clients') loadClients();
+      else if (activeTab === 'campaigns') { loadClients(); loadProducts(); loadCampaigns(); }
+      else if (activeTab === 'events') { loadCampaigns(); loadEvents(); }
+      else if (activeTab === 'segments') { loadClients(); loadEvents(); loadSegments(); loadCustomerStats(); }
+      else if (activeTab === 'claims') loadClaims();
+      else if (activeTab === 'billing') loadBilling();
+    };
+    window.addEventListener('focus', refreshVisibleData);
+    window.addEventListener(DATA_UPDATED_EVENT, refreshVisibleData);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === DATA_UPDATED_STORAGE_KEY) refreshVisibleData();
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('focus', refreshVisibleData);
+      window.removeEventListener(DATA_UPDATED_EVENT, refreshVisibleData);
+      window.removeEventListener('storage', handleStorage);
+    };
+  // These loaders are stable for the lifetime of this dashboard; activeTab controls the dataset.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
@@ -829,6 +932,25 @@ export const AdminDashboard: React.FC = () => {
     navigate('/admin/login');
   };
 
+  const handleRefreshPage = async () => {
+    setIsRefreshingPage(true);
+    try {
+      await Promise.all([
+        refreshBadgeCounts(),
+        loadClients(),
+        loadProducts(),
+        loadCampaigns(),
+        loadEvents(),
+        loadSegments(),
+        loadCustomerStats(),
+        loadClaims(),
+        loadBilling()
+      ]);
+    } finally {
+      setIsRefreshingPage(false);
+    }
+  };
+
   // Filtered clients list
   const filteredClients = clients.filter((c) => {
     const matchesSearch = 
@@ -865,6 +987,16 @@ export const AdminDashboard: React.FC = () => {
           </div>
 
           <div className="flex items-center space-x-3 sm:space-x-5">
+            <button
+              type="button"
+              onClick={handleRefreshPage}
+              disabled={isRefreshingPage}
+              title="Refresh current dashboard data"
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-bold text-[#5A6644] hover:bg-[#EAE2D6] border border-[#D8CBB9] transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingPage ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
             {/* Quick Switch to Operations Dashboard */}
             <Link
               to="/operations/dashboard"
@@ -939,7 +1071,7 @@ export const AdminDashboard: React.FC = () => {
             <span className={`text-xs px-2 py-0.5 rounded-full font-semibold ${
               activeTab === 'clients' ? 'bg-white/20 text-white' : 'bg-[#D8CBB9] text-stone-700'
             }`}>
-              {totalCount}
+              {badgeCounts.clients}
             </span>
           </button>
 
@@ -956,7 +1088,7 @@ export const AdminDashboard: React.FC = () => {
             <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
               activeTab === 'campaigns' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-800 border border-emerald-300'
             }`}>
-              {campaigns.length}
+              {badgeCounts.campaigns}
             </span>
           </button>
 
@@ -978,7 +1110,7 @@ export const AdminDashboard: React.FC = () => {
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
                 activeTab === 'events' ? 'bg-white/20 text-white' : 'bg-[#D8CBB9] text-stone-700'
               }`}>
-                {events.length}
+                {badgeCounts.events}
               </span>
             )}
           </button>
@@ -1001,7 +1133,7 @@ export const AdminDashboard: React.FC = () => {
               <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
                 activeTab === 'segments' ? 'bg-white/20 text-white' : 'bg-[#D8CBB9] text-stone-700'
               }`}>
-                {segments.length}
+                {badgeCounts.segments}
               </span>
             )}
           </button>
@@ -1019,7 +1151,7 @@ export const AdminDashboard: React.FC = () => {
             <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
               activeTab === 'claims' ? 'bg-white/20 text-white' : 'bg-[#D8CBB9] text-stone-700'
             }`}>
-              {claims.length}
+              {badgeCounts.claims}
             </span>
           </button>
 
@@ -1036,7 +1168,7 @@ export const AdminDashboard: React.FC = () => {
             <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
               activeTab === 'billing' ? 'bg-white/20 text-white' : 'bg-[#D8CBB9] text-stone-700'
             }`}>
-              {billingRecords.length}
+              {badgeCounts.billing}
             </span>
           </button>
         </div>
@@ -1994,6 +2126,7 @@ export const AdminDashboard: React.FC = () => {
                       <input
                         type="date"
                         required
+                        min={getTomorrowAsDateInput()}
                         value={eventScheduledDrop}
                         onChange={(e) => setEventScheduledDrop(e.target.value)}
                         className="block w-full pl-10 pr-3 py-2.5 bg-white border border-[#D8CBB9] rounded-xl text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#8B9A6E] text-sm"
@@ -2755,7 +2888,7 @@ export const AdminDashboard: React.FC = () => {
 
                 <div className="bg-white/10 backdrop-blur-md px-4 py-2.5 rounded-2xl border border-white/20 text-right">
                   <p className="text-[10px] uppercase font-bold text-[#D8E2C8]">Total Claims Recorded</p>
-                  <p className="text-xl font-extrabold text-white">{claims.length}</p>
+                  <p className="text-xl font-extrabold text-white">{claimCounts.total}</p>
                 </div>
               </div>
             </div>
@@ -2775,7 +2908,7 @@ export const AdminDashboard: React.FC = () => {
                   <Clock className="w-4 h-4 text-blue-600" />
                 </div>
                 <p className="text-2xl font-black text-blue-950 mt-1">
-                  {claims.filter(c => c.status === 'SUBMITTED').length}
+                  {claimCounts.submitted}
                 </p>
                 <p className="text-[10px] text-blue-800 mt-0.5">Awaiting initial triage</p>
               </div>
@@ -2793,7 +2926,7 @@ export const AdminDashboard: React.FC = () => {
                   <FileText className="w-4 h-4 text-amber-600" />
                 </div>
                 <p className="text-2xl font-black text-amber-950 mt-1">
-                  {claims.filter(c => c.status === 'UNDER_REVIEW').length}
+                  {claimCounts.underReview}
                 </p>
                 <p className="text-[10px] text-amber-800 mt-0.5">Assigned & actively evaluated</p>
               </div>
@@ -2811,7 +2944,7 @@ export const AdminDashboard: React.FC = () => {
                   <Check className="w-4 h-4 text-emerald-600" />
                 </div>
                 <p className="text-2xl font-black text-emerald-950 mt-1">
-                  {claims.filter(c => c.status === 'APPROVED').length}
+                  {claimCounts.approved}
                 </p>
                 <p className="text-[10px] text-emerald-800 mt-0.5">Authorized for payout</p>
               </div>
@@ -2829,7 +2962,7 @@ export const AdminDashboard: React.FC = () => {
                   <XCircle className="w-4 h-4 text-red-600" />
                 </div>
                 <p className="text-2xl font-black text-red-950 mt-1">
-                  {claims.filter(c => c.status === 'REJECTED').length}
+                  {claimCounts.rejected}
                 </p>
                 <p className="text-[10px] text-red-800 mt-0.5">Declined or non-covered</p>
               </div>

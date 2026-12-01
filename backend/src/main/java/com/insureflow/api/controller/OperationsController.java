@@ -64,8 +64,8 @@ public class OperationsController {
                     COALESCE(SUM(p.cover_amount), 0)::numeric AS "totalCoverSum",
                     COALESCE(SUM(p.monthly_premium), 0)::numeric AS "totalMonthlyPremium"
                 FROM campaigns c
-                JOIN clients cl ON c.client_id = cl.id
-                JOIN products pr ON c.product_id = pr.id
+                LEFT JOIN clients cl ON c.client_id = cl.id
+                LEFT JOIN products pr ON c.product_id = pr.id
                 LEFT JOIN campaign_codes cc ON cc.campaign_id = c.id
                 LEFT JOIN policies p ON p.campaign_code_id = cc.id
                 GROUP BY c.id, c.campaign_id, c.name, c.status, c.start_date, c.end_date, cl.name, cl.code, pr.name, pr.code
@@ -87,15 +87,15 @@ public class OperationsController {
                     ce.event_id AS "eventCode",
                     c.campaign_id AS "campaignCode",
                     c.name AS "campaignName",
-                    COUNT(DISTINCT p.id)::int AS "enrolledCount",
+                    COUNT(DISTINCT p.user_id)::int AS "enrolledCount",
                     CASE
                         WHEN COALESCE(s.target, 0) > 0 THEN
-                            ROUND((COUNT(DISTINCT p.id)::numeric / s.target::numeric) * 100, 2)
+                            ROUND((COUNT(DISTINCT p.user_id)::numeric / s.target::numeric) * 100, 2)
                         ELSE 0
                     END AS "responseRate"
                 FROM segments s
-                JOIN campaign_events ce ON s.event_id = ce.id
-                JOIN campaigns c ON ce.campaign_id = c.id
+                LEFT JOIN campaign_events ce ON s.event_id = ce.id
+                LEFT JOIN campaigns c ON ce.campaign_id = c.id
                 LEFT JOIN clients cl ON s.client_id = cl.id
                 LEFT JOIN campaign_codes cc ON (cc.campaign_id = c.id AND (cc.code = s.spoken_key OR cc.code ILIKE s.spoken_key || '%'))
                 LEFT JOIN policies p ON (p.campaign_code_id = cc.id)
@@ -111,6 +111,12 @@ public class OperationsController {
                     p.cover_amount AS "coverAmount",
                     p.monthly_premium AS "monthlyPremium",
                     p.status,
+                    EXISTS (
+                        SELECT 1
+                        FROM claims approved_claim
+                        WHERE approved_claim.policy_id = p.id
+                          AND approved_claim.status = 'APPROVED'
+                    ) AS "coverageApproved",
                     p.effective_date AS "effectiveDate",
                     p.city,
                     p.state,
@@ -125,8 +131,8 @@ public class OperationsController {
                     pr.code AS "productCode",
                     cc.code AS "campaignCode"
                 FROM policies p
-                JOIN users u ON p.user_id = u.id
-                JOIN products pr ON p.product_id = pr.id
+                LEFT JOIN users u ON p.user_id = u.id
+                LEFT JOIN products pr ON p.product_id = pr.id
                 LEFT JOIN campaign_codes cc ON p.campaign_code_id = cc.id
                 WHERE p.status = 'ACTIVE'
                 ORDER BY p.created_at DESC
@@ -154,9 +160,9 @@ public class OperationsController {
                     pr.code AS "productCode",
                     COUNT(cd.id)::int AS "documentsCount"
                 FROM claims c
-                JOIN policies p ON c.policy_id = p.id
-                JOIN users u ON c.user_id = u.id
-                JOIN products pr ON p.product_id = pr.id
+                LEFT JOIN policies p ON c.policy_id = p.id
+                LEFT JOIN users u ON c.user_id = u.id
+                LEFT JOIN products pr ON p.product_id = pr.id
                 LEFT JOIN claim_documents cd ON cd.claim_id = c.id
                 GROUP BY c.id, c.claim_number, c.policy_id, p.policy_number, c.incident_type, c.incident_date,
                          c.description, c.status, c.claimed_amount, c.created_at, u.first_name, u.last_name,

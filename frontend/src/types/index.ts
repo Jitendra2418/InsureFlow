@@ -284,6 +284,7 @@ export interface ActivePolicyMetric {
   coverAmount: number | string;
   monthlyPremium: number | string;
   status: string;
+  coverageApproved?: boolean;
   effectiveDate: string;
   city: string;
   state: string;

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Beneficiary } from '../types';
 import { apiRequest } from '../api';
@@ -45,6 +45,26 @@ export const EnrollmentModal: React.FC<EnrollmentModalProps> = ({ isOpen, onClos
 
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [generalError, setGeneralError] = useState<string>('');
+
+  // The modal stays mounted between openings; always start a new enrollment with fresh wizard state.
+  useEffect(() => {
+    if (!isOpen) return;
+    setStep(1);
+    setCampaignCode('');
+    setSpokenKey('');
+    setCodeValid(null);
+    setCodeError('');
+    setIsValidatingCode(false);
+    setCoverAmount(100000);
+    setAddressLine1('');
+    setAddressLine2('');
+    setCity('');
+    setState('');
+    setZipCode('');
+    setBeneficiaries([{ firstName: '', lastName: '', relationship: 'Spouse', percentage: 100, phone: '' }]);
+    setIsSubmitting(false);
+    setGeneralError('');
+  }, [isOpen]);
 
   if (!isOpen) return null;
 

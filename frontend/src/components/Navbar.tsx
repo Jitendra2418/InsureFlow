@@ -1,12 +1,14 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { Shield, LogOut, LayoutDashboard, Sparkles } from 'lucide-react';
+import { Shield, LogOut, LayoutDashboard, Sparkles, RefreshCw } from 'lucide-react';
 
 export const Navbar: React.FC<{ 
   onOpenEnroll?: () => void;
   onMyPoliciesClick?: () => void;
-}> = ({ onOpenEnroll, onMyPoliciesClick }) => {
+  onRefresh?: () => void;
+  isRefreshing?: boolean;
+}> = ({ onOpenEnroll, onMyPoliciesClick, onRefresh, isRefreshing = false }) => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
@@ -43,6 +45,18 @@ export const Navbar: React.FC<{
         <div className="flex items-center space-x-3 sm:space-x-5">
           {user ? (
             <>
+              {onRefresh && (
+                <button
+                  type="button"
+                  onClick={onRefresh}
+                  disabled={isRefreshing}
+                  title="Refresh dashboard data"
+                  className="flex items-center space-x-1.5 text-sm text-stone-600 hover:text-[#5A6644] p-2 rounded-lg hover:bg-[#EAE2D6] transition disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline text-xs font-medium">Refresh</span>
+                </button>
+              )}
               {onOpenEnroll && (
                 <button
                   onClick={onOpenEnroll}

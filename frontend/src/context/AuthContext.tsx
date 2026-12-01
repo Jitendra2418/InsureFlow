@@ -1,6 +1,15 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { User, Policy, Beneficiary } from '../types';
-import { apiRequest } from '../api';
+import {
+  apiRequest,
+  DATA_UPDATED_EVENT,
+  DATA_UPDATED_STORAGE_KEY,
+  PortalRole,
+  getPortalRole,
+  getSessionKeys,
+  savePortalSession,
+  clearPortalSession,
+} from '../api';
 
 interface AuthContextType {
   user: User | null;
@@ -43,34 +52,71 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('insureflow_user');
-    return saved ? JSON.parse(saved) : null;
-  });
+const getInitialSession = () => {
+  const role = getPortalRole();
+  const keys = getSessionKeys(role);
+  const savedUser = localStorage.getItem(keys.user);
+  const savedToken = localStorage.getItem(keys.token);
 
-  const [token, setToken] = useState<string | null>(() => {
-    return localStorage.getItem('insureflow_token') || null;
-  });
+  if (savedUser && savedToken) {
+    try {
+      return { role, user: JSON.parse(savedUser) as User, token: savedToken };
+    } catch {
+      localStorage.removeItem(keys.user);
+      localStorage.removeItem(keys.token);
+    }
+  }
+
+  // One-time compatibility fallback for sessions created before role-scoped
+  // storage was introduced. Only migrate it when its role matches this portal.
+  const legacyUser = localStorage.getItem('insureflow_user');
+  const legacyToken = localStorage.getItem('insureflow_token');
+  if (legacyUser && legacyToken) {
+    try {
+      const user = JSON.parse(legacyUser) as User;
+      if (user.role === role) {
+        savePortalSession(role, legacyToken, user);
+        return { role, user, token: legacyToken };
+      }
+    } catch {
+      // Ignore malformed legacy session data and start signed out.
+    }
+  }
+
+  return { role, user: null, token: null };
+};
+
+export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const initialSession = getInitialSession();
+  const [sessionRole] = useState<PortalRole>(initialSession.role);
+  const [user, setUser] = useState<User | null>(initialSession.user);
+  const [token, setToken] = useState<string | null>(initialSession.token);
 
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [isLoadingPolicies, setIsLoadingPolicies] = useState<boolean>(false);
 
   useEffect(() => {
     if (user) {
-      localStorage.setItem('insureflow_user', JSON.stringify(user));
-    } else {
-      localStorage.removeItem('insureflow_user');
+      const role: PortalRole = user.role === 'CUSTOMER'
+        ? 'CUSTOMER'
+        : user.role === 'OPERATIONS'
+          ? 'OPERATIONS'
+          : 'ADMIN';
+      const keys = getSessionKeys(role);
+      localStorage.setItem(keys.user, JSON.stringify(user));
     }
   }, [user]);
 
   useEffect(() => {
     if (token) {
-      localStorage.setItem('insureflow_token', token);
-    } else {
-      localStorage.removeItem('insureflow_token');
+      const role: PortalRole = user?.role === 'CUSTOMER'
+        ? 'CUSTOMER'
+        : user?.role === 'OPERATIONS'
+          ? 'OPERATIONS'
+          : 'ADMIN';
+      localStorage.setItem(getSessionKeys(role).token, token);
     }
-  }, [token]);
+  }, [token, user?.role]);
 
   // Load real policies for authenticated customer from PostgreSQL
   const refreshPolicies = useCallback(async () => {
@@ -98,6 +144,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [token, refreshPolicies]);
 
+  // Keep customer data current when another screen/tab changes a policy or enrollment.
+  useEffect(() => {
+    if (!token || user?.role !== 'CUSTOMER') return;
+    const refresh = () => { void refreshPolicies(); };
+    window.addEventListener('focus', refresh);
+    window.addEventListener(DATA_UPDATED_EVENT, refresh);
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === DATA_UPDATED_STORAGE_KEY) refresh();
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(DATA_UPDATED_EVENT, refresh);
+      window.removeEventListener('storage', handleStorage);
+    };
+  }, [token, user?.role, refreshPolicies]);
+
   // Customer Login (Strictly verifies against PostgreSQL)
   const login = async (email: string, password: string): Promise<{ success: boolean; error?: string }> => {
     try {
@@ -106,6 +169,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({ email, password })
       });
 
+      savePortalSession('CUSTOMER', res.token, res.user);
       setUser(res.user);
       setToken(res.token);
       return { success: true };
@@ -131,6 +195,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify(userData)
       });
 
+      savePortalSession('CUSTOMER', res.token, res.user);
       setUser(res.user);
       setToken(res.token);
       return { success: true };
@@ -148,6 +213,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify({ email, password, role })
       });
 
+      const portalRole: PortalRole = res.user.role === 'OPERATIONS' ? 'OPERATIONS' : 'ADMIN';
+      savePortalSession(portalRole, res.token, res.user);
       setUser(res.user);
       setToken(res.token);
       return { success: true };
@@ -173,6 +240,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         body: JSON.stringify(adminData)
       });
 
+      const role: PortalRole = res.user.role === 'OPERATIONS' ? 'OPERATIONS' : 'ADMIN';
+      savePortalSession(role, res.token, res.user);
       setUser(res.user);
       setToken(res.token);
       return { success: true };
@@ -186,8 +255,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(null);
     setToken(null);
     setPolicies([]);
-    localStorage.removeItem('insureflow_user');
-    localStorage.removeItem('insureflow_token');
+    clearPortalSession(sessionRole);
   };
 
   const updatePolicy = async (policyId: string, updateData: {

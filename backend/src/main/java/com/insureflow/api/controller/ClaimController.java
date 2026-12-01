@@ -7,6 +7,7 @@ import com.insureflow.api.support.Env;
 import com.insureflow.api.support.Js;
 import com.insureflow.api.service.ClaimDocumentStorage;
 import com.insureflow.api.service.GeminiDocumentAnalyzer;
+import com.insureflow.api.service.SendGridEmailService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PatchMapping;
@@ -36,9 +37,10 @@ public class ClaimController {
     private final Db db;
     private final ClaimDocumentStorage storage;
     private final GeminiDocumentAnalyzer analyzer;
+    private final SendGridEmailService emailService;
 
-    public ClaimController(Db db, ClaimDocumentStorage storage, GeminiDocumentAnalyzer analyzer) {
-        this.db = db; this.storage = storage; this.analyzer = analyzer;
+    public ClaimController(Db db, ClaimDocumentStorage storage, GeminiDocumentAnalyzer analyzer, SendGridEmailService emailService) {
+        this.db = db; this.storage = storage; this.analyzer = analyzer; this.emailService = emailService;
     }
 
     private static final long MAX_DOCUMENT_SIZE = 10 * 1024 * 1024;
@@ -211,9 +213,9 @@ public class ClaimController {
                           '[]'::json
                         ) AS documents
                       FROM claims c
-                      JOIN policies p ON c.policy_id = p.id
-                      JOIN users u ON c.user_id = u.id
-                      JOIN products pr ON p.product_id = pr.id
+                      LEFT JOIN policies p ON c.policy_id = p.id
+                      LEFT JOIN users u ON c.user_id = u.id
+                      LEFT JOIN products pr ON p.product_id = pr.id
                       LEFT JOIN claim_documents cd ON cd.claim_id = c.id
                     """);
             List<Object> params = new ArrayList<>();
@@ -316,9 +318,9 @@ public class ClaimController {
                           '[]'::json
                         ) AS documents
                       FROM claims c
-                      JOIN policies p ON c.policy_id = p.id
-                      JOIN users u ON c.user_id = u.id
-                      JOIN products pr ON p.product_id = pr.id
+                      LEFT JOIN policies p ON c.policy_id = p.id
+                      LEFT JOIN users u ON c.user_id = u.id
+                      LEFT JOIN products pr ON p.product_id = pr.id
                       LEFT JOIN claim_documents cd ON cd.claim_id = c.id
                       WHERE c.user_id = $1
                       GROUP BY c.id, p.policy_number, u.first_name, u.last_name, u.email, u.phone, pr.id, pr.name, pr.code
@@ -455,8 +457,9 @@ public class ClaimController {
             double settlementAmount = claim.get("approved_amount") != null ?
                     parseFloat(claim.get("approved_amount")) : parseFloat(claim.get("claimed_amount"));
             String reviewedAtStr = claim.get("reviewed_at") != null ? claim.get("reviewed_at").toString() : JsDate.now().toISOString();
+            emailService.sendClaimInvoice(claim, invoiceNumber, settlementAmount, reviewedAtStr);
 
-            // Mock email dispatch for approved claim settlement invoice
+            // Keep a concise server-side audit trail after SendGrid accepts the message.
             System.out.println("\n🧾 [Mock Email] Approved Claim Settlement Invoice #" + invoiceNumber + " dispatched to " + email);
             System.out.println("   Claimant:         " + insuredName + " <" + email + ">");
             System.out.println("   Claim #:          " + claimNumber);

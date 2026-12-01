@@ -16,6 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.concurrent.ThreadLocalRandom;
 
 import static com.insureflow.api.support.Http.*;
@@ -178,6 +180,13 @@ public class CampaignController {
         if (!truthy(channel)) return error(400, "Channel is required.");
         if (!truthy(media)) return error(400, "Media is required.");
         if (!truthy(scheduledDrop)) return error(400, "Scheduled drop date is required.");
+        try {
+            if (!LocalDate.parse(str(scheduledDrop)).isAfter(LocalDate.now())) {
+                return error(400, "Scheduled drop must be a future date.");
+            }
+        } catch (DateTimeParseException e) {
+            return error(400, "Scheduled drop must be a valid date.");
+        }
         if (!truthy(type)) return error(400, "Type is required.");
 
         double parsedQty = parseInt(or(quantity, "0"));
