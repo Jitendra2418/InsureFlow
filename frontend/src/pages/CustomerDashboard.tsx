@@ -6,6 +6,7 @@ import { EditPolicyModal } from '../components/EditPolicyModal';
 import { PolicyDetailsModal } from '../components/PolicyDetailsModal';
 import { CancellationModal } from '../components/CancellationModal';
 import { ClaimInsuranceModal } from '../components/ClaimInsuranceModal';
+import { CustomerAiAssistant } from '../components/CustomerAiAssistant';
 import { Policy, Claim } from '../types';
 import { apiRequest, DATA_UPDATED_EVENT, DATA_UPDATED_STORAGE_KEY } from '../api';
 import { generateInsuranceCertificate } from '../utils/pdfCertificate';
@@ -115,6 +116,7 @@ export const CustomerDashboard: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F7F2EB] flex flex-col">
+      <CustomerAiAssistant />
       <Navbar
         onOpenEnroll={() => setIsEnrollModalOpen(true)}
         onMyPoliciesClick={scrollToPolicies}

@@ -32,6 +32,12 @@ const getTomorrowAsDateInput = () => {
   return `${year}-${month}-${day}`;
 };
 
+const getNextMonthAsMonthInput = () => {
+  const nextMonth = new Date();
+  nextMonth.setMonth(nextMonth.getMonth() + 1);
+  return `${nextMonth.getFullYear()}-${String(nextMonth.getMonth() + 1).padStart(2, '0')}`;
+};
+
 export const AdminDashboard: React.FC = () => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
@@ -184,6 +190,11 @@ export const AdminDashboard: React.FC = () => {
     if (!campProduct) { setCampFormError('Please select a product.'); return; }
     if (!campStartMonth) { setCampFormError('Please select a start month.'); return; }
     if (!campEndMonth) { setCampFormError('Please select an end month.'); return; }
+    const nextMonth = getNextMonthAsMonthInput();
+    if (campStartMonth < nextMonth || campEndMonth < nextMonth) {
+      setCampFormError('Start and end months must be future months.');
+      return;
+    }
     if (campStartMonth > campEndMonth) { setCampFormError('Start month cannot be after end month.'); return; }
     if (!generatedCampaignId) { setCampFormError('Campaign ID could not be generated. Select a client and start month.'); return; }
 
@@ -1645,6 +1656,7 @@ export const AdminDashboard: React.FC = () => {
                       <input
                         type="month"
                         required
+                        min={getNextMonthAsMonthInput()}
                         value={campStartMonth}
                         onChange={(e) => setCampStartMonth(e.target.value)}
                         className="block w-full pl-10 pr-3 py-2.5 bg-white border border-[#D8CBB9] rounded-xl text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#8B9A6E] text-sm"
@@ -1663,8 +1675,8 @@ export const AdminDashboard: React.FC = () => {
                       <input
                         type="month"
                         required
+                        min={campStartMonth && campStartMonth > getNextMonthAsMonthInput() ? campStartMonth : getNextMonthAsMonthInput()}
                         value={campEndMonth}
-                        min={campStartMonth || undefined}
                         onChange={(e) => setCampEndMonth(e.target.value)}
                         className="block w-full pl-10 pr-3 py-2.5 bg-white border border-[#D8CBB9] rounded-xl text-stone-900 focus:outline-none focus:ring-2 focus:ring-[#8B9A6E] text-sm"
                       />

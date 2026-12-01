@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -77,6 +78,15 @@ public class CampaignController {
 
         String startDate = str(startMonth) + "-01";
         String endDate = str(endMonth) + "-01";
+        try {
+            YearMonth nextMonth = YearMonth.now().plusMonths(1);
+            if (YearMonth.parse(str(startMonth)).isBefore(nextMonth)
+                    || YearMonth.parse(str(endMonth)).isBefore(nextMonth)) {
+                return error(400, "Start and end months must be future months.");
+            }
+        } catch (DateTimeParseException e) {
+            return error(400, "Start and end months must use the YYYY-MM format.");
+        }
         if (JsDate.parse(startDate).getTime() > JsDate.parse(endDate).getTime()) {
             return error(400, "Start month cannot be after End month.");
         }
